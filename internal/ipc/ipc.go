@@ -190,14 +190,18 @@ const (
 
 // Server IPC 服务器
 type Server struct {
-	listener      net.Listener
-	clients       map[net.Conn]*clientState
-	mutex         sync.RWMutex
-	handler       RequestHandler
-	logger        types.Logger
-	running       bool
-	throttleMutex sync.Mutex
-	lastEventEmit map[string]time.Time
+	// lifecycleMutex keeps one listener generation alive through its full stop.
+	// Request handlers are not joined: QuitApp may itself stop the server.
+	lifecycleMutex sync.Mutex
+	acceptDone     chan struct{}
+	listener       net.Listener
+	clients        map[net.Conn]*clientState
+	mutex          sync.RWMutex
+	handler        RequestHandler
+	logger         types.Logger
+	running        bool
+	throttleMutex  sync.Mutex
+	lastEventEmit  map[string]time.Time
 	// activeCh 在出现新的前台客户端（新连接或重新订阅）时收到一次信号，
 	// 让后台低频采样立即恢复，而不是等完一个空闲采样周期。
 	activeCh chan struct{}
@@ -287,6 +291,11 @@ func NewServer(handler RequestHandler, logger types.Logger) *Server {
 
 // Start 启动服务器
 func (s *Server) Start() error {
+	s.lifecycleMutex.Lock()
+	defer s.lifecycleMutex.Unlock()
+	if s.isRunning() {
+		return errors.New("IPC server already running")
+	}
 	listener, addr, err := listenIPC()
 	if err != nil {
 		return err
@@ -294,26 +303,23 @@ func (s *Server) Start() error {
 
 	s.mutex.Lock()
 	s.listener = listener
+	done := make(chan struct{})
+	s.acceptDone = done
 	s.running = true
 	s.mutex.Unlock()
 	s.logInfo("IPC 服务器已启动: %s", addr)
 
 	// 接受连接
-	go s.acceptConnections()
+	go s.acceptConnections(listener, done)
 
 	return nil
 }
 
 // acceptConnections 接受客户端连接
-func (s *Server) acceptConnections() {
+func (s *Server) acceptConnections(listener net.Listener, done chan struct{}) {
+	defer close(done)
 	consecutiveFailures := 0
 	for s.isRunning() {
-		s.mutex.RLock()
-		listener := s.listener
-		s.mutex.RUnlock()
-		if listener == nil {
-			return
-		}
 		conn, err := listener.Accept()
 		if err != nil {
 			if !s.isRunning() {
@@ -338,6 +344,11 @@ func (s *Server) acceptConnections() {
 		state.subscribed.Store(true)
 
 		s.mutex.Lock()
+		if !s.running {
+			s.mutex.Unlock()
+			_ = conn.Close()
+			return
+		}
 		s.clients[conn] = state
 		s.mutex.Unlock()
 		s.signalActiveClient()
@@ -407,10 +418,12 @@ func (s *Server) writeToClient(state *clientState, data []byte) bool {
 func (s *Server) closeClient(state *clientState) {
 	state.closeOnce.Do(func() {
 		close(state.closed)
+		// Keep ownership visible while native Close is still in progress. Stop
+		// must join this sync.Once instead of missing a detached pipe handle.
+		_ = state.conn.Close()
 		s.mutex.Lock()
 		delete(s.clients, state.conn)
 		s.mutex.Unlock()
-		state.conn.Close()
 	})
 }
 
@@ -737,20 +750,30 @@ func appendJSONString(dst []byte, s string) []byte {
 
 // Stop 停止服务器
 func (s *Server) Stop() {
+	s.lifecycleMutex.Lock()
+	defer s.lifecycleMutex.Unlock()
 	s.mutex.Lock()
 	s.running = false
 	listener := s.listener
 	s.listener = nil
-	clients := make([]*clientState, 0, len(s.clients))
-	for _, state := range s.clients {
-		clients = append(clients, state)
-	}
-	s.clients = make(map[net.Conn]*clientState)
+	done := s.acceptDone
+	s.acceptDone = nil
 	s.mutex.Unlock()
 
 	if listener != nil {
 		_ = listener.Close()
 	}
+	if done != nil {
+		<-done
+	}
+
+	// No accept can register a connection after this snapshot.
+	s.mutex.Lock()
+	clients := make([]*clientState, 0, len(s.clients))
+	for _, state := range s.clients {
+		clients = append(clients, state)
+	}
+	s.mutex.Unlock()
 	for _, state := range clients {
 		s.closeClient(state)
 	}
