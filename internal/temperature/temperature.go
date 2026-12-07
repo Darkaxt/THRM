@@ -68,6 +68,8 @@ type sensorCatalog struct {
 	gpuDevice       string
 	gpuSensor       string
 	disableGpu      bool
+	resolvedGPU     string
+	gpuAvailable    bool
 	cpuSensors      []types.TemperatureSensor
 	gpuSensors      []types.TemperatureSensor
 	cpuPowerSensors []types.PowerSensor
@@ -141,8 +143,17 @@ func (r *Reader) reconcileSensorCatalog(temp *types.TemperatureData, outcome bri
 			return
 		}
 		temp.CpuSensors = r.catalog.cpuSensors
-		temp.GpuSensors = r.catalog.gpuSensors
 		temp.CpuPowerSensors = r.catalog.cpuPowerSensors
+		if (temp.GPUTemp > 0) != r.catalog.gpuAvailable || temp.SelectedGpuDevice != r.catalog.resolvedGPU {
+			// Sleep/wake or automatic GPU selection changed the catalog. Keep
+			// fresh scalars, omit old GPU values and request a full next sample.
+			temp.GpuSensors = nil
+			temp.GpuPowerSensors = nil
+			temp.GpuDevices = nil
+			r.catalog.valid = false
+			return
+		}
+		temp.GpuSensors = r.catalog.gpuSensors
 		temp.GpuPowerSensors = r.catalog.gpuPowerSensors
 		temp.GpuDevices = r.catalog.gpuDevices
 	case outcome.fullSuccess:
@@ -151,6 +162,8 @@ func (r *Reader) reconcileSensorCatalog(temp *types.TemperatureData, outcome bri
 			gpuDevice:       selection.GpuDevice,
 			gpuSensor:       selection.GpuSensor,
 			disableGpu:      selection.DisableGpu,
+			resolvedGPU:     temp.SelectedGpuDevice,
+			gpuAvailable:    temp.GPUTemp > 0,
 			cpuSensors:      temp.CpuSensors,
 			gpuSensors:      temp.GpuSensors,
 			cpuPowerSensors: temp.CpuPowerSensors,

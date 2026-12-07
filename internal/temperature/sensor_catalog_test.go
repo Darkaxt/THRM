@@ -32,6 +32,42 @@ func fullBridgeSampleForTest() types.BridgeTemperatureData {
 	}
 }
 
+func TestCompactGpuAvailabilityTransitionDropsFrozenCatalog(t *testing.T) {
+	r := NewReader(nil, testLogger{})
+	selection := types.NormalizeTemperatureSelection(types.TemperatureSelection{Compact: true})
+	full := fullBridgeSampleForTest()
+	full.SelectedGpuDevice = "nvidia:0:GPU"
+	readThroughCatalog(r, full, selection)
+	sleeping := compactOf(full, nil)
+	sleeping.GpuTemp, sleeping.GpuPower = 0, 0
+	got := readThroughCatalog(r, sleeping, selection)
+	if got.GPUTemp != 0 || len(got.GpuSensors) != 0 || len(got.GpuPowerSensors) != 0 || len(got.GpuDevices) != 0 || r.catalog.matches(selection) {
+		t.Fatal("sleep transition retained frozen GPU catalog or did not require a full refresh")
+	}
+	fullSleeping := full
+	fullSleeping.GpuTemp, fullSleeping.GpuPower = 0, 0
+	fullSleeping.GpuSensors, fullSleeping.GpuPowerSensors, fullSleeping.GpuDevices = nil, nil, nil
+	readThroughCatalog(r, fullSleeping, selection)
+	readThroughCatalog(r, sleeping, selection)
+	if !r.catalog.matches(selection) {
+		t.Fatal("stable unavailable GPU should retain the valid empty catalog")
+	}
+	got = readThroughCatalog(r, compactOf(full, nil), selection)
+	if got.GPUTemp != full.GpuTemp || len(got.GpuSensors) != 0 || r.catalog.matches(selection) {
+		t.Fatal("wake transition must preserve fresh scalar and request a fresh catalog")
+	}
+	got = readThroughCatalog(r, full, selection)
+	if len(got.GpuSensors) != 1 || !r.catalog.matches(selection) {
+		t.Fatal("full awake sample did not restore fresh GPU catalog")
+	}
+	switched := compactOf(full, nil)
+	switched.SelectedGpuDevice = "intel:1:GPU"
+	got = readThroughCatalog(r, switched, selection)
+	if len(got.GpuDevices) != 0 || r.catalog.matches(selection) {
+		t.Fatal("automatic GPU switch reused the previous GPU catalog")
+	}
+}
+
 // compactOf 模拟新版桥接对同一次采样给出的精简结果。
 func compactOf(full types.BridgeTemperatureData, selectedCPU []string) types.BridgeTemperatureData {
 	compact := full

@@ -159,6 +159,13 @@ namespace THRM.TempBridge
 
     public class UpdateVisitor : IVisitor
     {
+        private readonly Func<IHardware, bool> shouldSkip;
+
+        public UpdateVisitor(Func<IHardware, bool> shouldSkip)
+        {
+            this.shouldSkip = shouldSkip;
+        }
+
         public void VisitComputer(IComputer computer)
         {
             computer.Traverse(this);
@@ -166,6 +173,7 @@ namespace THRM.TempBridge
 
         public void VisitHardware(IHardware hardware)
         {
+            if (shouldSkip != null && shouldSkip(hardware)) return;
             hardware.Update();
             foreach (IHardware subHardware in hardware.SubHardware)
                 subHardware.Accept(this);
@@ -205,9 +213,6 @@ namespace THRM.TempBridge
             "CPU 温度依赖 PawnIO 驱动读取，请在 THRM 内点击“重装 PawnIO”（应用已自带安装包），完成后重启 THRM；" +
             "若仍不可用，请关闭可能独占硬件传感器的其它监控软件（如 HWiNFO、AIDA64、Armoury Crate、LenovoLegionToolkit）后重试";
         private static Computer computer;
-        // UpdateVisitor 是无状态的，且所有遍历都在 lockObject 之下串行执行，
-        // 因此整个进程共用一个实例即可，不必每次采样都新建。
-        private static readonly UpdateVisitor updateVisitor = new UpdateVisitor();
         // 是否启用 GPU 硬件监控。停用时 LibreHardwareMonitor 完全不初始化 GPU
         // 子系统（NVAPI/NVML 等），避免混合显卡笔记本的独显被轮询唤醒。
         private static bool gpuMonitoringEnabled = true;
@@ -588,7 +593,8 @@ namespace THRM.TempBridge
                     };
 
                     computer.Open();
-                    computer.Accept(updateVisitor);
+                    var powerState = GpuPowerStateGate.Capture(computer);
+                    computer.Accept(new UpdateVisitor(powerState.ShouldSkip));
 
                     // Verify we can actually read at least one temperature
                     if (HasAnyTemperatureSensor(computer))
@@ -898,7 +904,7 @@ namespace THRM.TempBridge
                     consecutiveFailures = 0;
 
                     // 4. Do a test read to confirm it works or that fallback can supply data.
-                    var testData = GetTemperatureDataUnsafe(new TemperatureSelection());
+                    var testData = GetTemperatureDataUnsafe(computer, new TemperatureSelection(), GpuPowerStateGate.Capture(computer));
                     if (!testData.Success && !string.IsNullOrWhiteSpace(pawnIoMessage))
                     {
                         testData.Error = string.IsNullOrWhiteSpace(testData.Error)
@@ -982,7 +988,7 @@ namespace THRM.TempBridge
             return string.IsNullOrWhiteSpace(sensorKey) ? "auto" : sensorKey;
         }
 
-        static TemperatureData GetTemperatureDataUnsafe(TemperatureSelection selection)
+        internal static TemperatureData GetTemperatureDataUnsafe(IComputer computer, TemperatureSelection selection, GpuPowerStateGate powerState)
         {
             selection = NormalizeTemperatureSelection(selection);
             var result = new TemperatureData
@@ -999,6 +1005,7 @@ namespace THRM.TempBridge
             var gpuCandidates = new System.Collections.Generic.List<GpuCandidate>();
             var otherSensors = new System.Collections.Generic.List<TemperatureSensor>();
             int gpuIndex = 0;
+            bool skippedGpu = false;
 
             try
             {
@@ -1008,8 +1015,9 @@ namespace THRM.TempBridge
                     // 混合显卡笔记本上，刷新未选中的独显会不断把它从 D3cold 唤醒。
                     // 自动选择要比较各 GPU 当前是否带有效温度传感器，GUI 的设备列表也要
                     // 显示每块 GPU 的读数，这两种情况仍刷新全部 GPU。
-                    IHardware onlyGpu = selection.Compact ? FindSelectedGpuHardware(selection.GpuDevice) : null;
-                    UpdateHardware(onlyGpu);
+                    IHardware onlyGpu = selection.Compact ? FindSelectedGpuHardware(computer, selection.GpuDevice) : null;
+                    skippedGpu = computer.Hardware.Any(powerState.ShouldSkip);
+                    UpdateHardware(computer, onlyGpu, new UpdateVisitor(powerState.ShouldSkip));
 
                     foreach (IHardware hardware in computer.Hardware)
                     {
@@ -1037,8 +1045,11 @@ namespace THRM.TempBridge
                         {
                             var sensors = new System.Collections.Generic.List<TemperatureSensor>();
                             var powerSensors = new System.Collections.Generic.List<PowerSensor>();
-                            CollectTemperatureSensors(hardware, "gpu", hardware.Name ?? string.Empty, string.Empty, sensors);
-                            CollectPowerSensors(hardware, "gpu", hardware.Name ?? string.Empty, string.Empty, powerSensors, MaxPlausibleGpuPowerWatts(hardware.Name));
+                            if (!powerState.ShouldSkip(hardware))
+                            {
+                                CollectTemperatureSensors(hardware, "gpu", hardware.Name ?? string.Empty, string.Empty, sensors);
+                                CollectPowerSensors(hardware, "gpu", hardware.Name ?? string.Empty, string.Empty, powerSensors, MaxPlausibleGpuPowerWatts(hardware.Name));
+                            }
                             gpuCandidates.Add(new GpuCandidate
                             {
                                 Key = BuildGpuDeviceKey(hardware, gpuIndex),
@@ -1090,7 +1101,9 @@ namespace THRM.TempBridge
             result.CpuModel = cpuModel;
             result.GpuModel = gpuModel;
             result.OtherSensors = otherSensors.ToArray();
-            if (selection.Compact)
+            // A sleeping GPU changes availability. Return its empty full catalog
+            // so the existing core does not refill old sensor values from cache.
+            if (selection.Compact && !skippedGpu)
             {
                 // 标量读数与完整模式走同一条路径算出，完全一致；清单只回传多传感器平均
                 // 要用的 CPU 传感器，其余由上层用最近一次完整结果回填。
@@ -1146,7 +1159,7 @@ namespace THRM.TempBridge
         // FindSelectedGpuHardware 在刷新传感器之前按设备 key 找出手动指定的 GPU。
         // key 只由硬件类型、GPU 枚举序号与名称构成（与 GetTemperatureDataUnsafe 的编号
         // 方式相同），不依赖传感器读数。"auto" 或找不到时返回 null，表示刷新全部 GPU。
-        static IHardware FindSelectedGpuHardware(string selectedDeviceKey)
+        static IHardware FindSelectedGpuHardware(IComputer computer, string selectedDeviceKey)
         {
             if (computer == null || string.IsNullOrWhiteSpace(selectedDeviceKey) ||
                 string.Equals(selectedDeviceKey, "auto", StringComparison.OrdinalIgnoreCase))
@@ -1172,7 +1185,7 @@ namespace THRM.TempBridge
 
         // UpdateHardware 刷新传感器读数。onlyGpu 为 null 时与 computer.Accept(updateVisitor)
         // 完全相同；否则跳过其余 GPU（它们的读数在本次结果里不会被用到）。
-        static void UpdateHardware(IHardware onlyGpu)
+        static void UpdateHardware(IComputer computer, IHardware onlyGpu, UpdateVisitor updateVisitor)
         {
             if (onlyGpu == null)
             {
@@ -1266,7 +1279,7 @@ namespace THRM.TempBridge
                     InitializeHardwareMonitor();
                 }
 
-	                var result = GetTemperatureDataUnsafe(selection);
+	                var result = GetTemperatureDataUnsafe(computer, selection, GpuPowerStateGate.Capture(computer));
 
                 if (!result.Success || (result.CpuTemp == 0 && result.GpuTemp == 0))
                 {

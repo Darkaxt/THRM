@@ -2,7 +2,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net4.7.2</TargetFramework>
+    <TargetFramework>net472</TargetFramework>
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
@@ -16,6 +16,9 @@
     <AssemblyName>THRM TempBridge</AssemblyName>
     <RootNamespace>THRM.TempBridge</RootNamespace>
     <StartupObject>THRM.TempBridge.Program</StartupObject>
+    <!-- A repair may be verified before its final source commit. The package
+         records exact source pins; do not embed the previous commit as its own. -->
+    <IncludeSourceRevisionInInformationalVersion Condition="'$(PinnedBridgeDirectory)' != ''">false</IncludeSourceRevisionInInformationalVersion>
     <LibreHardwareMonitorRepoRoot Condition="'$(LibreHardwareMonitorRepoRoot)' == ''">$(MSBuildProjectDirectory)\..\..\temp\LibreHardwareMonitor</LibreHardwareMonitorRepoRoot>
     <LibreHardwareMonitorLibProject>$(LibreHardwareMonitorRepoRoot)\LibreHardwareMonitorLib\LibreHardwareMonitorLib.csproj</LibreHardwareMonitorLibProject>
     <UseLibreHardwareMonitorProjectReference Condition="'$(UseLibreHardwareMonitorProjectReference)' == '' and Exists('$(LibreHardwareMonitorLibProject)')">true</UseLibreHardwareMonitorProjectReference>
@@ -26,7 +29,7 @@
     <Compile Remove="DebugProgram.cs" />
   </ItemGroup>
   
-  <ItemGroup Condition="'$(UseLibreHardwareMonitorProjectReference)' == 'true'">
+  <ItemGroup Condition="'$(PinnedBridgeDirectory)' == '' and '$(UseLibreHardwareMonitorProjectReference)' == 'true'">
     <!-- Force x64 so CsWin32 generates the architecture-specific SetupDi* P/Invoke
          APIs. Building the referenced lib as AnyCPU triggers PInvoke005 and leaves
          SP_DEVINFO_DATA / SetupDiEnumDeviceInfo etc. ungenerated, which cascades into
@@ -34,12 +37,24 @@
     <ProjectReference Include="$(LibreHardwareMonitorLibProject)" SetPlatform="Platform=x64" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(UseLibreHardwareMonitorProjectReference)' != 'true'">
+  <ItemGroup Condition="'$(PinnedBridgeDirectory)' == '' and '$(UseLibreHardwareMonitorProjectReference)' != 'true'">
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(PinnedBridgeDirectory)' == ''">
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <!-- Repair builds compile against the exact verified installed ABI. Runtime
+       DLLs/config remain the pinned upstream package, without a NuGet upgrade. -->
+  <ItemGroup Condition="'$(PinnedBridgeDirectory)' != ''">
+    <Reference Include="LibreHardwareMonitorLib"><HintPath>$(PinnedBridgeDirectory)/LibreHardwareMonitorLib.dll</HintPath></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(PinnedBridgeDirectory)/Newtonsoft.Json.dll</HintPath></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>THRM.TempBridge.Contracts</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

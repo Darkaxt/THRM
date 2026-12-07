@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>THRM.TempBridge.Contracts</AssemblyName>
+    <StartupObject>THRM.TempBridge.Contracts.ContractRunner</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TempBridge/TempBridge.csproj" />
+    <Reference Include="LibreHardwareMonitorLib"><HintPath>$(PinnedBridgeDirectory)/LibreHardwareMonitorLib.dll</HintPath></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(PinnedBridgeDirectory)/Newtonsoft.Json.dll</HintPath></Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedRuntime" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(PinnedBridgeDirectory)' == ''" Text="Contracts require the exact verified bridge runtime directory." />
+  </Target>
+</Project>
