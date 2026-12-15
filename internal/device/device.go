@@ -458,6 +458,8 @@ func (m *Manager) connect(preferLastTransport bool) (bool, map[string]string) {
 		m.hidWritePoisoned = nil
 		m.isConnected = true
 		m.productID = connectedProductID
+		m.hasControllerTier = false
+		m.resetGearRPMCacheLocked()
 		m.deviceType = types.DeviceTypeHID
 		m.lastDeviceType = types.DeviceTypeHID
 		m.currentFanData.Store(nil)
@@ -775,7 +777,11 @@ func (m *Manager) GetCurrentFanData() *types.FanData {
 	if m.GetDeviceType() == types.DeviceTypeBLE {
 		return m.bleManager.GetCurrentFanData()
 	}
-	return m.currentFanData.Load()
+	data := m.currentFanData.Load()
+	if !fanDataFresh(data, time.Now()) {
+		return nil
+	}
+	return data
 }
 
 // SetIdlePolling 切换 HID 读循环的空闲轮询模式。
@@ -870,6 +876,7 @@ func (m *Manager) monitorDeviceData(device *hid.Device, stop <-chan struct{}, do
 		n, err := device.Read(buffer)
 		if err != nil {
 			if err == hid.ErrTimeout {
+				m.expireFanData(generation, time.Now())
 				consecutiveErrors = 0
 				if !m.waitPollInterval(stop) {
 					return
@@ -900,6 +907,7 @@ func (m *Manager) monitorDeviceData(device *hid.Device, stop <-chan struct{}, do
 
 		consecutiveErrors = 0
 		if n == 0 {
+			m.expireFanData(generation, time.Now())
 			if !m.waitPollInterval(stop) {
 				return
 			}
@@ -916,6 +924,9 @@ func (m *Manager) monitorDeviceData(device *hid.Device, stop <-chan struct{}, do
 			m.responses.deliver(frame)
 		}
 		fanData := m.parseFanData(buffer, n)
+		if fanData == nil {
+			m.expireFanData(generation, time.Now())
+		}
 		if fanData != nil {
 			// A monitor from a detached pre-suspend handle can unblock after a
 			// replacement connection has been established. Do not let that old
@@ -1020,8 +1031,13 @@ func (m *Manager) parseFanData(data []byte, length int) *types.FanData {
 	if !ok || !frame.ChecksumOK || frame.Command != deviceproto.CmdStatusNotify || len(frame.Payload) < 7 {
 		return nil
 	}
+	return m.fanDataFromStatus(frame)
+}
+
+func (m *Manager) fanDataFromStatus(frame deviceproto.Frame) *types.FanData {
 	payload := frame.Payload
 	fanData := &types.FanData{
+		SampledAt:    time.Now(),
 		ReportID:     frame.ReportID,
 		MagicSync:    0x5AA5,
 		Command:      frame.Command,
@@ -1421,6 +1437,9 @@ func (m *Manager) SetManualGear(gear, level string) bool {
 	}
 	// 固件的 0x08 分支不校验 payload：任何字节都会被直接写进当前挡位字段。
 	// 预设表出错时不能把非法挡位号送进设备。
+	if idx, ok := types.GearIndex(gear); ok && frame.Command == deviceproto.CmdSetGearRPM && idx >= m.manualGearLimitLocked() {
+		return false
+	}
 	if frame.Command == deviceproto.CmdSetFixedGear {
 		if len(frame.Payload) != 1 || frame.Payload[0] < 1 || frame.Payload[0] > 4 {
 			m.logError("挡位 %s %s 的预设命令携带了非法挡位号: %v", gear, level, frame.Payload)
@@ -1477,11 +1496,9 @@ func (m *Manager) SetManualGearRPM(gear, level string, rpm int) bool {
 	}
 	// 0x26 会照常回 ACK=1 并写入转速，但在能力档位不允许时静默跳过换挡。
 	// 提前拦住能给出确切原因，而不是等 0xEF 确认超时后报一句"无法确认已切换"。
-	if tier, known := m.controllerTierLocked(); known {
-		if maxGear := MaxGearForGearRPMCommand(tier); idx+1 > maxGear {
-			m.logError("控制器能力档位 %d 最高只能选到挡位 %d，设备会写入 %s 的转速但不会切换过去", tier, maxGear, gear)
-			return false
-		}
+	if limit := m.manualGearLimitLocked(); idx+1 > limit {
+		m.logError("当前设备最高支持手动挡位 %d，跳过 %s", limit, gear)
+		return false
 	}
 	defer m.beginTransaction()()
 
@@ -1563,6 +1580,11 @@ func (m *Manager) waitForSelectedGearLocked(first *responseWaiter, expectedGear 
 		if ok {
 			lastGear = gear
 			if manual && gear == expectedGear {
+				// The monitor skips updates while we own m.mutex. Preserve this
+				// confirmed state for a second key press before the next report.
+				if len(frame.Payload) >= 7 {
+					m.currentFanData.Store(m.fanDataFromStatus(frame))
+				}
 				return gear, nil
 			}
 		}

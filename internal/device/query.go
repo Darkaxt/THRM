@@ -2,6 +2,7 @@ package device
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/TIANLI0/THRM/internal/deviceproto"
@@ -18,8 +19,9 @@ var hidDetailedQueryCommands = []byte{
 	deviceproto.CmdQueryRPMState,
 	deviceproto.CmdQueryGearRPMTable,
 	deviceproto.CmdQueryWorkMode,
-	deviceproto.CmdRGBStatus,
 }
+
+var proDetailedQueryCommands = slices.Concat(hidDetailedQueryCommands, []byte{deviceproto.CmdRGBStatus})
 
 const (
 	firmwareVersionQueryAttempts = 3
@@ -29,8 +31,9 @@ const (
 var basicDeviceSettingsQueryCommands = []byte{
 	deviceproto.CmdQueryGearRPMTable,
 	deviceproto.CmdQueryWorkMode,
-	deviceproto.CmdRGBStatus,
 }
+
+var bs1DeviceSettingsQueryCommands = slices.Concat(basicDeviceSettingsQueryCommands, []byte{deviceproto.CmdRGBStatus})
 
 /* ── 控制器能力档位（0x07）──
 
@@ -75,9 +78,31 @@ func (m *Manager) controllerTierLocked() (int, bool) {
 	return m.controllerTier, m.hasControllerTier
 }
 
-// All HID models (BS2/BS2PRO/BS3/BS3PRO) expose the same controller command
-// set for detailed firmware readback and maintenance. BS1 is the only model
-// that remains on the reduced BLE command profile.
+// ManualGearLimit is shared by the hotkey, UI and command validation.
+// The standard BS3 can acknowledge a fourth slot write without switching
+// to that gear, even if the capability query did not return a lower limit.
+func (m *Manager) ManualGearLimit() int {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	return m.manualGearLimitLocked()
+}
+
+func (m *Manager) manualGearLimitLocked() int {
+	if m.deviceType == types.DeviceTypeBLE {
+		return gearRPMSlotCount
+	}
+	limit := gearRPMSlotCount
+	if m.productID == ProductIDBS3 {
+		limit = 3
+	}
+	if tier, known := m.controllerTierLocked(); known {
+		limit = min(limit, MaxGearForGearRPMCommand(tier))
+	}
+	return limit
+}
+
+// All four supported HID models expose detailed firmware readback. Optional
+// peripherals such as the RGB strip have their own capability checks.
 func supportsDetailedFirmwareProtocol(productID uint16) bool {
 	switch productID {
 	case ProductIDBS2, ProductIDBS2PRO, ProductIDBS3, ProductIDBS3PRO:
@@ -85,6 +110,16 @@ func supportsDetailedFirmwareProtocol(productID uint16) bool {
 	default:
 		return false
 	}
+}
+
+func hidSettingsQueryCommands(productID uint16) []byte {
+	if hasHIDLightStrip(productID) {
+		return proDetailedQueryCommands
+	}
+	if supportsDetailedFirmwareProtocol(productID) {
+		return hidDetailedQueryCommands
+	}
+	return basicDeviceSettingsQueryCommands
 }
 
 func (m *Manager) QueryDeviceSettings() (types.DeviceSettings, error) {
@@ -118,10 +153,9 @@ func (m *Manager) QueryDeviceSettings() (types.DeviceSettings, error) {
 	}
 
 	var lastErr error
-	commands := basicDeviceSettingsQueryCommands
-	if supportsDetailedFirmwareProtocol(m.GetProductID()) {
-		commands = hidDetailedQueryCommands
-	} else {
+	productID := m.GetProductID()
+	commands := hidSettingsQueryCommands(productID)
+	if !supportsDetailedFirmwareProtocol(productID) {
 		settings.FirmwareReadStatus = "unsupported"
 	}
 	for _, cmd := range commands {
@@ -171,7 +205,9 @@ func (m *Manager) QueryDeviceSettings() (types.DeviceSettings, error) {
 	if settings.ControllerCapabilityTier != nil {
 		tier := *settings.ControllerCapabilityTier
 		m.noteControllerTier(tier)
-		maxGear := MaxGearForGearRPMCommand(tier)
+	}
+	if settings.ControllerCapabilityTier != nil || productID == ProductIDBS3 {
+		maxGear := m.ManualGearLimit()
 		settings.MaxSelectableGear = &maxGear
 	}
 
@@ -253,7 +289,7 @@ func (b *BLEManager) QueryDeviceSettings() (types.DeviceSettings, error) {
 	}
 
 	var lastErr error
-	for _, cmd := range basicDeviceSettingsQueryCommands {
+	for _, cmd := range bs1DeviceSettingsQueryCommands {
 		frame, frames, err := b.queryCommand(cmd)
 		if err != nil {
 			lastErr = err

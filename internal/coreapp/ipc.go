@@ -227,7 +227,10 @@ func (a *CoreApp) handleIPCRequest(req ipc.Request) ipc.Response {
 		return a.successResponse(success)
 
 	case ipc.ReqGetAvailableGears:
-		gears := types.GearCommands
+		gears := make(map[string][]types.GearCommand)
+		for _, name := range types.ManualGearOrder[:a.deviceManager.ManualGearLimit()] {
+			gears[name] = types.GearCommands[name]
+		}
 		return a.dataResponse(gears)
 
 	case ipc.ReqSetCustomSpeed:

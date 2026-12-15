@@ -56,6 +56,7 @@ const (
 	CurveDefaultName Key = "curve.defaultName"
 
 	NotifyDefaultTitle Key = "notify.defaultTitle"
+	NotifyDeviceLost   Key = "notify.deviceLost"
 
 	HotkeyTitle                  Key = "hotkey.title"
 	HotkeyFailedTitle            Key = "hotkey.failedTitle"
@@ -128,6 +129,7 @@ var catalog = map[string]map[Key]string{
 		CurveDefaultName: "默认",
 
 		NotifyDefaultTitle: "功能变动",
+		NotifyDeviceLost:   "散热器连接已意外断开。请检查设备连接。",
 
 		HotkeyTitle:                  "%s 快捷键",
 		HotkeyFailedTitle:            "%s 快捷键失败",
@@ -194,6 +196,7 @@ var catalog = map[string]map[Key]string{
 		CurveDefaultName: "Default",
 
 		NotifyDefaultTitle: "Feature updated",
+		NotifyDeviceLost:   "The cooler disconnected unexpectedly. Check its connection.",
 
 		HotkeyTitle:                  "%s hotkey",
 		HotkeyFailedTitle:            "%s hotkey failed",
@@ -260,6 +263,7 @@ var catalog = map[string]map[Key]string{
 		CurveDefaultName: "デフォルト",
 
 		NotifyDefaultTitle: "機能が更新されました",
+		NotifyDeviceLost:   "クーラーの接続が予期せず切断されました。接続を確認してください。",
 
 		HotkeyTitle:                  "%s ショートカット",
 		HotkeyFailedTitle:            "%s ショートカット失敗",

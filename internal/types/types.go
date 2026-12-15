@@ -4,6 +4,7 @@ package types
 import (
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/TIANLI0/THRM/internal/deviceproto"
 )
@@ -245,19 +246,21 @@ type FanCurveProfilesPayload struct {
 
 // FanData 风扇数据结构
 type FanData struct {
-	ReportID     uint8  `json:"reportId"`
-	MagicSync    uint16 `json:"magicSync"`
-	Command      uint8  `json:"command"`
-	FrameLength  uint8  `json:"frameLength"`
-	Status       uint8  `json:"status,omitempty"` // BS1 status byte; BS2PRO uses FrameLength instead.
-	GearSettings uint8  `json:"gearSettings"`
-	CurrentMode  uint8  `json:"currentMode"`
-	Reserved1    uint8  `json:"reserved1"`
-	CurrentRPM   uint16 `json:"currentRpm"`
-	TargetRPM    uint16 `json:"targetRpm"`
-	MaxGear      string `json:"maxGear"`
-	SetGear      string `json:"setGear"`
-	WorkMode     string `json:"workMode"`
+	// SampledAt carries monotonic local measurement age; never part of IPC JSON.
+	SampledAt    time.Time `json:"-"`
+	ReportID     uint8     `json:"reportId"`
+	MagicSync    uint16    `json:"magicSync"`
+	Command      uint8     `json:"command"`
+	FrameLength  uint8     `json:"frameLength"`
+	Status       uint8     `json:"status,omitempty"` // BS1 status byte; BS2PRO uses FrameLength instead.
+	GearSettings uint8     `json:"gearSettings"`
+	CurrentMode  uint8     `json:"currentMode"`
+	Reserved1    uint8     `json:"reserved1"`
+	CurrentRPM   uint16    `json:"currentRpm"`
+	TargetRPM    uint16    `json:"targetRpm"`
+	MaxGear      string    `json:"maxGear"`
+	SetGear      string    `json:"setGear"`
+	WorkMode     string    `json:"workMode"`
 }
 
 // DeviceDebugFrame is a captured low-level device protocol frame.

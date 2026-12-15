@@ -162,3 +162,35 @@ func TestUpdateConfigKeepsCoreLearnedOffsets(t *testing.T) {
 		t.Fatalf("学习偏移被 GUI 副本回退: %v", got.SmartControl.LearnedOffsets)
 	}
 }
+
+type trayFeedback struct {
+	messages []string
+}
+
+func (f *trayFeedback) Notify(string, string) {}
+func (f *trayFeedback) TrayError(_ string, message string) {
+	f.messages = append(f.messages, message)
+}
+
+func TestTrayAutoControlReflectsAppliedState(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("HOME", dir)
+	feedback := &trayFeedback{}
+	app := &CoreApp{configManager: config.NewManager(dir, nil), notifier: feedback}
+	cfg := types.GetDefaultConfig(false)
+	cfg.AutoControl = false
+	cfg.CustomSpeedEnabled = true
+	app.configManager.Set(cfg)
+	if app.toggleAutoControlFromTray() || app.configManager.Get().AutoControl {
+		t.Fatal("tray reported smart control enabled while fixed RPM was active")
+	}
+	cfg.CustomSpeedEnabled = false
+	app.configManager.Set(cfg)
+	if !app.toggleAutoControlFromTray() || app.toggleAutoControlFromTray() {
+		t.Fatal("tray should enable and then disable smart control")
+	}
+	if !slices.Equal(feedback.messages, []string{hotkeyErrorMessage(errAutoControlBlockedByCustomSpeed)}) {
+		t.Fatalf("expected one visible tray error, got %v", feedback.messages)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/TIANLI0/THRM/internal/appmeta"
+	"github.com/TIANLI0/THRM/internal/coremsg"
 	"github.com/TIANLI0/THRM/internal/ipc"
 	"github.com/TIANLI0/THRM/internal/temperature"
 	"github.com/TIANLI0/THRM/internal/types"
@@ -71,6 +73,14 @@ func didDeviceSwitchToManualMode(previousMode, currentMode string) bool {
 // onFanDataUpdate 风扇数据更新回调
 func (a *CoreApp) onFanDataUpdate(fanData *types.FanData) {
 	if fanData == nil {
+		// Age invalidates a measurement, not its connection. Existing observers
+		// accept null fan data and can resume on the next real status event.
+		if a.rtssPublisher != nil {
+			a.rtssPublisher.Close()
+		}
+		if a.ipcServer != nil {
+			a.ipcServer.BroadcastEvent(ipc.EventFanDataUpdate, nil)
+		}
 		return
 	}
 
@@ -155,6 +165,11 @@ func (a *CoreApp) resetDeviceModeTracking() {
 	a.deviceModeMu.Unlock()
 }
 
+func (a *CoreApp) unexpectedDisconnect(wasConnected bool) bool {
+	return wasConnected && !a.autoReconnectSuppressed.Load() && !a.systemSuspended.Load() &&
+		!a.stopping.Load()
+}
+
 // onDeviceDisconnect 设备断开回调
 func (a *CoreApp) onDeviceDisconnect() {
 	if a.rtssPublisher != nil {
@@ -177,6 +192,15 @@ func (a *CoreApp) onDeviceDisconnect() {
 
 	if a.ipcServer != nil {
 		a.ipcServer.BroadcastEvent(ipc.EventDeviceDisconnected, nil)
+	}
+	if a.unexpectedDisconnect(wasConnected) {
+		message := coremsg.T(coremsg.NotifyDeviceLost)
+		if a.ipcServer != nil {
+			a.ipcServer.BroadcastEvent(ipc.EventDeviceError, message)
+		}
+		if a.notifier != nil {
+			a.safeGo("notify-device-lost", func() { a.notifier.Notify(appmeta.AppName, message) })
+		}
 	}
 
 	if a.autoReconnectSuppressed.Load() {
@@ -920,9 +944,9 @@ func (a *CoreApp) connectDeviceOnce(generation uint64, manual bool) bool {
 		}
 		a.recordTimelineEvent(types.TimelineEventTypeMode, types.TimelineKeyDeviceConnected)
 
-		// BS1 不支持灯带。配置写入只能在连接已就绪时发生，
+		// 只在带灯带的 Pro 型号上重放配置。写入必须等连接就绪，
 		// 以避免对休眠后仍在初始化的 HID 句柄发包。
-		if !a.deviceManager.IsBS1() && a.lockDeviceControlIfReady() {
+		if a.deviceManager.HasLightStrip() && a.lockDeviceControlIfReady() {
 			if err := a.applyConfiguredLightStrip(); err != nil {
 				a.logError("应用灯带配置失败: %v", err)
 			}
@@ -1086,6 +1110,7 @@ func (a *CoreApp) replayDeviceConfigLocked(reason string, includeLightStrip bool
 			replayErrors = append(replayErrors, fmt.Errorf("重新应用自定义转速失败"))
 		}
 	} else {
+		cfg.ManualGear = supportedManualGear(cfg.ManualGear, a.deviceManager.ManualGearLimit())
 		level := a.getRememberedManualLevel(cfg.ManualGear, cfg.ManualLevel)
 		rpm := cfg.ResolveGearRPM(cfg.ManualGear, level)
 		a.logInfo("重新应用手动挡位: %s %s (%d RPM)", cfg.ManualGear, level, rpm)
@@ -1094,7 +1119,7 @@ func (a *CoreApp) replayDeviceConfigLocked(reason string, includeLightStrip bool
 		}
 	}
 
-	// 以下功能仅 BS2/BS2PRO 支持
+	// BS2/BS3 系列都支持挡位灯和智能启停。
 	if !a.deviceManager.IsBS1() {
 		// true 和 false 都必须重放，否则固件保留的旧状态会与 App 配置相反。
 		a.logInfo("重新应用挡位灯: %t", cfg.GearLight)
@@ -1105,7 +1130,7 @@ func (a *CoreApp) replayDeviceConfigLocked(reason string, includeLightStrip bool
 			replayErrors = append(replayErrors, fmt.Errorf("重新应用智能启停失败: %s", cfg.SmartStartStop))
 		}
 
-		if includeLightStrip {
+		if includeLightStrip && a.deviceManager.HasLightStrip() {
 			if err := a.applyConfiguredLightStrip(); err != nil {
 				replayErrors = append(replayErrors, fmt.Errorf("重新应用灯带配置: %w", err))
 			}

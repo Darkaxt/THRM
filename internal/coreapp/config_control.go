@@ -267,6 +267,15 @@ func (a *CoreApp) setAutoControl(enabled, applyGear bool) error {
 	return err
 }
 
+// A saved gear may belong to another cooler. Clamp only the command being
+// replayed, preserving the user's profile for when that device returns.
+func supportedManualGear(gear string, limit int) string {
+	if idx, ok := types.GearIndex(gear); ok && idx >= limit {
+		return types.ManualGearOrder[limit-1]
+	}
+	return gear
+}
+
 // applyCurrentGearSetting 应用当前挡位设置
 func (a *CoreApp) applyCurrentGearSetting() {
 	fanData := a.deviceManager.GetCurrentFanData()
@@ -276,9 +285,10 @@ func (a *CoreApp) applyCurrentGearSetting() {
 
 	cfg := a.configManager.Get()
 	setGear := fanData.SetGear
-	if setGear == "" {
+	if _, valid := types.GearIndex(setGear); !valid {
 		setGear = cfg.ManualGear
 	}
+	setGear = supportedManualGear(setGear, a.deviceManager.ManualGearLimit())
 	level := a.getRememberedManualLevel(setGear, cfg.ManualLevel)
 	rpm := cfg.ResolveGearRPM(setGear, level)
 
@@ -359,6 +369,7 @@ func (a *CoreApp) applyCustomSpeedChange(enabled bool, rpm int) error {
 			// Disabling is also a persistent user intent while disconnected or
 			// suspended; it must not be replayed as custom speed on reconnect.
 		} else {
+			cfg.ManualGear = supportedManualGear(cfg.ManualGear, a.deviceManager.ManualGearLimit())
 			level := a.getRememberedManualLevel(cfg.ManualGear, cfg.ManualLevel)
 			if err := applyCustomSpeedMode(a.deviceManager, cfg, enabled, rpm, level); err != nil {
 				return err
@@ -524,9 +535,9 @@ func (a *CoreApp) SetLightStrip(lightCfg types.LightStripConfig) error {
 	return nil
 }
 
-// GetSmartLightStatus 返回智能温控灯效当前落在哪一段。BS1 没有灯带，恒为未生效。
+// GetSmartLightStatus 返回智能温控灯效当前区间。没有灯带时返回未生效状态。
 func (a *CoreApp) GetSmartLightStatus() types.SmartTempLightStatus {
-	if a.deviceManager.IsBS1() {
+	if !a.deviceManager.HasLightStrip() {
 		return types.SmartTempLightStatus{BandIndex: -1}
 	}
 	return a.deviceManager.SmartTempLightStatus()
